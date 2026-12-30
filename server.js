@@ -8,7 +8,7 @@ dotenv.config();
 const app = express();
 const port = process.env.PORT || 3001;
 
-const MODELL = "gemini-3.5-flash-lite";
+const MODELL = "gemini-helium";
 
 // Konstante für deinen Arbeitswert
 const AW_EURO = 8; // 8 € pro AW
