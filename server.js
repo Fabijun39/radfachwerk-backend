@@ -64,6 +64,33 @@ Verwende, wo es sinnvoll ist, Begriffe wie Fahrradreparatur, Fehlerdiagnose und 
 aber nur natürlich im Text, nicht künstlich gehäuft.
 `.trim();
 
+// Mail an die Werkstatt bei leerem Guthaben, über das Kontaktformular der Website (Formspree)
+const MELDE_URL = process.env.MELDE_URL || "https://formspree.io/f/xkgzvbvl";
+let gemeldetAm = "";
+
+async function guthabenLeerMelden() {
+  const heute = new Date().toISOString().slice(0, 10);
+  if (gemeldetAm === heute) return; // höchstens eine Mail je Tag
+  gemeldetAm = heute;
+  try {
+    const antwort = await fetch(MELDE_URL, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify({
+        _subject: "KI-Diagnose: Guthaben aufgebraucht",
+        message:
+          "Google lehnt die KI-Diagnose auf radfachwerk.de ab, weil das Guthaben leer ist. " +
+          "Aufladen: https://aistudio.google.com/billing",
+      }),
+    });
+    if (!antwort.ok) throw new Error(`HTTP ${antwort.status}`);
+    console.log("Meldung 'Guthaben leer' verschickt.");
+  } catch (err) {
+    gemeldetAm = ""; // bei der nächsten Anfrage erneut versuchen
+    console.error("Meldung 'Guthaben leer' nicht verschickt:", err.message);
+  }
+}
+
 // Zähler liegen im Arbeitsspeicher: nach einem Neustart des Dienstes beginnen sie bei null.
 let zaehlerTag = "";
 let gesamt = 0;
@@ -147,6 +174,7 @@ Gib die Kostenspanne immer deutlich als unverbindliche Schätzung an
     return res.json({ answer: result.text || "", awEuro: AW_EURO });
   } catch (err) {
     console.error("DETAILLIERTER FEHLER:", err);
+    if (err.status === 402) guthabenLeerMelden();
     return res
       .status(500)
       .json({ error: "Interner Fehler bei der Analyse." });
