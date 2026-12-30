@@ -1,7 +1,7 @@
 import express from "express";
 import cors from "cors";
 import dotenv from "dotenv";
-import { GoogleGenAI } from "@google/genai";
+import { GoogleGenAI, ThinkingLevel } from "@google/genai";
 
 dotenv.config();
 
@@ -139,6 +139,8 @@ Gib die Kostenspanne immer deutlich als unverbindliche Schätzung an
       config: {
         systemInstruction: SYSTEM_ANWEISUNG,
         maxOutputTokens: MAX_ANTWORT_TOKENS,
+        // Denkschritte zählen zur Antwortlänge und kosten Guthaben: so knapp wie möglich
+        thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
       },
     });
 
@@ -158,4 +160,6 @@ app.use((err, req, res, next) => {
 
 app.listen(port, () => {
   console.log(`RadFachWerk KI-Backend läuft auf Port ${port}`);
+  // Nur die letzten 4 Zeichen: zum Wiederfinden des Schlüssels in AI Studio
+  console.log(`Gemini-Schlüssel endet auf …${apiKey.slice(-4)}`);
 });
