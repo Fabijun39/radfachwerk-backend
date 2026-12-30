@@ -1,15 +1,27 @@
 import express from "express";
 import cors from "cors";
 import dotenv from "dotenv";
-import { GoogleGenerativeAI } from "@google/generative-ai";
+import { GoogleGenAI } from "@google/genai";
 
 dotenv.config();
 
 const app = express();
 const port = process.env.PORT || 3001;
 
-app.use(cors());
-app.use(express.json());
+const MODELL = "gemini-3.5-flash-lite";
+
+// Konstante für deinen Arbeitswert
+const AW_EURO = 8; // 8 € pro AW
+
+// Schutz vor Missbrauch: jede Anfrage kostet Guthaben
+const MAX_ZEICHEN = 500; // Länge der Beschreibung (auch im Textfeld der Website)
+const MAX_ANTWORT_TOKENS = 2048;
+const MAX_PRO_BESUCHER = 10; // Anfragen je IP und Tag
+const MAX_GESAMT = 100; // Anfragen aller Besucher je Tag
+
+// Browser-Aufrufe nur von der eigenen Website
+app.use(cors({ origin: ["https://radfachwerk.de", "https://www.radfachwerk.de"] }));
+app.use(express.json({ limit: "5kb" }));
 
 const apiKey = process.env.GEMINI_API_KEY;
 if (!apiKey) {
@@ -17,23 +29,9 @@ if (!apiKey) {
   process.exit(1);
 }
 
-const genAI = new GoogleGenerativeAI(apiKey);
+const genAI = new GoogleGenAI({ apiKey });
 
-// Konstante für deinen Arbeitswert
-const AW_EURO = 8; // 8 € pro AW
-
-app.post("/api/ki-diagnose", async (req, res) => {
-  try {
-    const problem = req.body.problem;
-    if (!problem || typeof problem !== "string") {
-      return res
-        .status(400)
-        .json({ error: "Feld 'problem' fehlt oder ist ungültig." });
-    }
-
-    const model = genAI.getGenerativeModel({
-      model: "gemini-helium",
-      systemInstruction: `
+const SYSTEM_ANWEISUNG = `
 Du bist ein erfahrener Zweiradmechaniker in einer kleinen Fahrradwerkstatt im Hunsrück.
 Der Nutzer beschreibt ein Problem an seinem Fahrrad.
 
@@ -59,11 +57,67 @@ WICHTIG:
 - Erwähne immer, dass Ersatzteile und ggf. zusätzliche Arbeiten noch dazukommen können.
 - Wecke keine falschen Erwartungen – bei Unsicherheit musst du erwähnen,
   dass eine persönliche Inspektion in der Werkstatt RadFachWerk in Dörrebach nötig ist.
+- Du hilfst nur bei Fahrrädern und E‑Bikes. Geht es um etwas anderes, sage das in einem Satz
+  und lasse die drei Abschnitte weg.
 
 Verwende, wo es sinnvoll ist, Begriffe wie Fahrradreparatur, Fehlerdiagnose und Inspektion,
 aber nur natürlich im Text, nicht künstlich gehäuft.
-      `.trim(),
-    });
+`.trim();
+
+// Zähler liegen im Arbeitsspeicher: nach einem Neustart des Dienstes beginnen sie bei null.
+let zaehlerTag = "";
+let gesamt = 0;
+const proBesucher = new Map();
+
+function limitErreicht(ip) {
+  const heute = new Date().toISOString().slice(0, 10);
+  if (heute !== zaehlerTag) {
+    zaehlerTag = heute;
+    gesamt = 0;
+    proBesucher.clear();
+  }
+
+  const bisher = proBesucher.get(ip) || 0;
+  if (bisher >= MAX_PRO_BESUCHER) {
+    return "Du hast die Diagnose heute schon oft genutzt. Schreib mir gern direkt über das Kontaktformular.";
+  }
+  if (gesamt >= MAX_GESAMT) {
+    console.warn("Tageslimit der KI-Diagnose erreicht.");
+    return "Die KI-Diagnose ist für heute ausgelastet. Bitte versuche es morgen wieder oder schreib mir direkt.";
+  }
+
+  proBesucher.set(ip, bisher + 1);
+  gesamt++;
+  return null;
+}
+
+// Render sitzt hinter Cloudflare: die Adresse des Besuchers steht im Header
+function besucherIp(req) {
+  return (
+    req.headers["cf-connecting-ip"] ||
+    req.headers["x-forwarded-for"]?.split(",")[0].trim() ||
+    req.socket.remoteAddress
+  );
+}
+
+app.post("/api/ki-diagnose", async (req, res) => {
+  try {
+    const problem = typeof req.body?.problem === "string" ? req.body.problem.trim() : "";
+    if (!problem) {
+      return res
+        .status(400)
+        .json({ error: "Feld 'problem' fehlt oder ist ungültig." });
+    }
+    if (problem.length > MAX_ZEICHEN) {
+      return res
+        .status(400)
+        .json({ error: `Bitte beschreibe dein Problem in höchstens ${MAX_ZEICHEN} Zeichen.` });
+    }
+
+    const meldung = limitErreicht(besucherIp(req));
+    if (meldung) {
+      return res.status(429).json({ error: meldung });
+    }
 
     const prompt = `
 Ein Kunde hat folgendes Problem mit seinem Fahrrad beschrieben:
@@ -79,16 +133,27 @@ Gib die Kostenspanne immer deutlich als unverbindliche Schätzung an
 (z.B. "ca." / "etwa" und "ohne Teile").
     `.trim();
 
-    const result = await model.generateContent(prompt);
-    const text = result.response.text();
+    const result = await genAI.models.generateContent({
+      model: MODELL,
+      contents: prompt,
+      config: {
+        systemInstruction: SYSTEM_ANWEISUNG,
+        maxOutputTokens: MAX_ANTWORT_TOKENS,
+      },
+    });
 
-    return res.json({ answer: text, awEuro: AW_EURO });
+    return res.json({ answer: result.text || "", awEuro: AW_EURO });
   } catch (err) {
     console.error("DETAILLIERTER FEHLER:", err);
     return res
       .status(500)
       .json({ error: "Interner Fehler bei der Analyse." });
   }
+});
+
+// Kaputte oder zu große Anfragen
+app.use((err, req, res, next) => {
+  res.status(err.status || 500).json({ error: "Anfrage ungültig." });
 });
 
 app.listen(port, () => {
